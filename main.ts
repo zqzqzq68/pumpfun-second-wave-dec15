@@ -24,31 +24,31 @@ const SOL = 1_000_000_000n;
 // ---- entry filter (second wave) ----
 const WINDOW_SEC = 90; // breadth window
 const FAST_SEC = 30; // acceleration window inside it
-const MIN_REAL_SOL = 1.5; // below this the 1%-of-reserve order cap is dust
+const MIN_REAL_SOL = 5; // below this the 1%-of-reserve order cap is dust
 const MAX_REAL_SOL = 68; // near graduation the remaining upside is thin
-const MIN_BUY_TRADES = 8;
-const MIN_DISTINCT_BUYERS = 6;
-const MIN_BUY_VOLUME_SOL = 1.1;
-const MIN_BUY_SELL_RATIO = 2.1;
+const MIN_BUY_TRADES = 12;
+const MIN_DISTINCT_BUYERS = 9;
+const MIN_BUY_VOLUME_SOL = 2.5;
+const MIN_BUY_SELL_RATIO = 3.5;
 const MIN_RISE = 0.03; // price must already be confirming, not falling
-const MAX_RISE = 0.95; // ...but not a parabola we would be chasing
-const MAX_FAST_RISE = 0.38; // no buying into the steepest part of the candle
-const MAX_SINGLE_BUYER_SHARE = 0.45;
+const MAX_RISE = 0.6; // ...but not a parabola we would be chasing
+const MAX_FAST_RISE = 0.35; // no buying into the steepest part of the candle
+const MAX_SINGLE_BUYER_SHARE = 0.4;
 
 // ---- sizing ----
-const INITIAL_CAP_SOL = 0.28;
-const POSITION_CAP_SOL = 1.05; // total cost per coin, adds included
+const INITIAL_CAP_SOL = 0.3;
+const POSITION_CAP_SOL = 1.1; // total cost per coin, adds included
 const MIN_ORDER_SOL = 0.03;
 const ADD_COOLDOWN_SEC = 45;
 const MAX_ADDS = 4;
 
 // ---- exits ----
-const STOP_LOSS = -0.17;
-const PARTIAL_TAKE = 0.45; // sell half here, trail the rest
-const TRAIL_ARM = 0.13; // trailing stop arms once up this much
-const TRAIL_GIVEBACK = 0.11; // exit if price falls this far from its peak
-const MAX_HOLD_SEC = 25 * 60;
-const DEAD_NO_BUY_SEC = 240; // no buys for this long after entry: momentum gone
+const STOP_LOSS = -0.1;
+const PARTIAL_TAKE = 0.3; // sell half here, trail the rest
+const TRAIL_ARM = 0.08; // trailing stop arms once up this much
+const TRAIL_GIVEBACK = 0.06; // exit if price falls this far from its peak
+const MAX_HOLD_SEC = 12 * 60;
+const DEAD_NO_BUY_SEC = 150; // no buys for this long after entry: momentum gone
 const SELL_PRESSURE_RATIO = 1.6;
 
 interface TapePrint {
@@ -155,8 +155,8 @@ function windowStats(w: CoinWatch, priceNow: number): WindowStats {
 function guardrailShortfall(): number {
   if (startTs === 0) return 0;
   const hours = (nowTs - startTs) / 3600;
-  if (hours < 1) return 0;
-  const pace = Math.min(22, 4 + (hours - 1) * 4.5);
+  if (hours < 2) return 0;
+  const pace = Math.min(22, (hours - 2) * 5);
   return pace - everBought.size;
 }
 
@@ -164,27 +164,27 @@ function entryVerdict(
   state: BotState,
   mint: string,
   w: CoinWatch,
-): { ok: boolean; score: number; desperate: boolean } {
-  const no = { ok: false, score: 0, desperate: false };
+): { ok: boolean; score: number; desperate: boolean; relaxed: boolean } {
+  const no = { ok: false, score: 0, desperate: false, relaxed: false };
   const curve = state.curves.get(mint);
   if (!curve || curve.complete) return no;
+  const shortfall = guardrailShortfall();
+  const desperate = shortfall > 6;
+  const relaxed = shortfall > 2.5;
   const real = realSol(state, mint);
-  if (real < MIN_REAL_SOL || real > MAX_REAL_SOL) return no;
+  const minReal = desperate ? 1.2 : relaxed ? 2.5 : MIN_REAL_SOL;
+  if (real < minReal || real > MAX_REAL_SOL) return no;
   if (nowTs - w.lastBuyTs > 25) return no; // tape must still be alive
   const price = priceOf(state, mint);
   if (price <= 0) return no;
   const s = windowStats(w, price);
   if (s.creatorSold) return no; // creator exiting into the wave: veto
-  if (s.largestBuyerShare > MAX_SINGLE_BUYER_SHARE) return no;
+  if (!desperate && s.largestBuyerShare > MAX_SINGLE_BUYER_SHARE) return no;
 
-  const shortfall = guardrailShortfall();
-  const desperate = shortfall > 6;
-  const relaxed = shortfall > 2.5;
-
-  const minBuyers = desperate ? 3 : relaxed ? 4 : MIN_DISTINCT_BUYERS;
-  const minTrades = desperate ? 4 : relaxed ? 6 : MIN_BUY_TRADES;
-  const minVolume = desperate ? 0.45 : relaxed ? 0.7 : MIN_BUY_VOLUME_SOL;
-  const minRatio = desperate ? 1.25 : relaxed ? 1.6 : MIN_BUY_SELL_RATIO;
+  const minBuyers = desperate ? 2 : relaxed ? 4 : MIN_DISTINCT_BUYERS;
+  const minTrades = desperate ? 3 : relaxed ? 6 : MIN_BUY_TRADES;
+  const minVolume = desperate ? 0.3 : relaxed ? 0.7 : MIN_BUY_VOLUME_SOL;
+  const minRatio = desperate ? 1.1 : relaxed ? 1.6 : MIN_BUY_SELL_RATIO;
   const maxRise = desperate ? 1.6 : MAX_RISE;
   const maxFast = desperate ? 0.7 : MAX_FAST_RISE;
 
@@ -192,7 +192,7 @@ function entryVerdict(
   if (s.buyTrades < minTrades) return no;
   if (s.buyVolume < minVolume) return no;
   if (s.buyVolume / (s.sellVolume + 0.05) < minRatio) return no;
-  if (s.rise < MIN_RISE || s.rise > maxRise) return no;
+  if (s.rise < (desperate ? -0.05 : MIN_RISE) || s.rise > maxRise) return no;
   if (s.fastRise > maxFast) return no;
   // The wave must still be arriving, not a memory: a fair share of the
   // window's buying happened in the last thirty seconds.
@@ -203,7 +203,7 @@ function entryVerdict(
     Math.min(10, s.buyVolume) +
     4 * Math.min(2, s.buyVolume / (s.sellVolume + 0.05)) -
     6 * Math.max(0, s.fastRise);
-  return { ok: true, score, desperate };
+  return { ok: true, score, desperate, relaxed };
 }
 
 function ingest(batch: Batch): string[] {
@@ -388,7 +388,7 @@ await runBot({
     const elapsedHours = startTs > 0 ? (nowTs - startTs) / 3600 : 0;
     const lateNoNew = elapsedHours > 5.65 && guardrailShortfall() <= 0;
     if (!lateNoNew) {
-      const candidates: { mint: string; score: number; desperate: boolean }[] = [];
+      const candidates: { mint: string; score: number; desperate: boolean; relaxed: boolean }[] = [];
       const seen = new Set<string>();
       for (const mint of touched) {
         if (seen.has(mint)) continue;
@@ -398,16 +398,20 @@ await runBot({
         const w = watch.get(mint);
         if (!w) continue;
         const verdict = entryVerdict(state, mint, w);
-        if (verdict.ok) candidates.push({ mint, score: verdict.score, desperate: verdict.desperate });
+        if (verdict.ok)
+          candidates.push({ mint, score: verdict.score, desperate: verdict.desperate, relaxed: verdict.relaxed });
       }
       candidates.sort((a, b) => b.score - a.score);
       let opened = 0;
       for (const c of candidates) {
         if (opened >= 2 || orders.length >= 12) break;
         if (state.committedPositionCount() + opened >= state.hello.caps.max_open_positions) break;
-        const cap = c.desperate ? 0.09 : INITIAL_CAP_SOL;
+        // Guardrail-pace trades are deliberately tiny: they exist to reach
+        // twenty distinct coins, not to make money, so cap their bleed.
+        const cap = c.desperate ? 0.035 : c.relaxed ? 0.09 : INITIAL_CAP_SOL;
         const size = buySizeLamports(state, c.mint, cap);
-        if (size < BigInt(Math.floor(MIN_ORDER_SOL * 1e9))) continue;
+        const minOrder = c.desperate ? 0.012 : MIN_ORDER_SOL;
+        if (size < BigInt(Math.floor(minOrder * 1e9))) continue;
         orders.push({ side: 'buy', mint: c.mint, quote_lamports: size, max_slippage_bps: 700 });
         pendingSince.set(c.mint, nowTs);
         opened += 1;
